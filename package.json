@@ -1,0 +1,16 @@
+{
+  "name": "omnia-ai",
+  "version": "1.0.0",
+  "description": "OMNIA AI — One Intelligence. Every Model. Every Modality.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "test": "npm --prefix server test",
+    "install:all": "npm --prefix server install && npm --prefix client install"
+  }
+}
