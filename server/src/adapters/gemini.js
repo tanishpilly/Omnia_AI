@@ -165,4 +165,85 @@ export class GeminiAdapter extends BaseProviderAdapter {
       maxTokens: 1400,
     });
   }
+
+  async generateImage({ model = null, prompt, aspectRatio = '1:1' }) {
+    this.assertConfigured();
+    const targetModel =
+      model || process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-3.1-flash-lite-image';
+    const url = `${this.definition.baseUrl}/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(this.getApiKey())}`;
+
+    const start = Date.now();
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE'],
+            imageConfig: {
+              aspectRatio,
+            },
+          },
+        }),
+      },
+      Math.max(this.getTimeoutMs(), 60000)
+    );
+
+    const payload = await parseJsonSafe(response);
+    if (!response.ok) {
+      if (response.status === 429) {
+        const remote = payload?.error?.message || 'Quota exceeded.';
+        throw new ProviderError(
+          `Gemini image generation quota exceeded (${targetModel}). Image generation on Google AI Studio requires an enabled billing plan / image quota. Details: ${remote}`,
+          {
+            code: 'QUOTA_EXCEEDED',
+            status: 429,
+            providerId: this.id,
+            model: targetModel,
+            retryable: false,
+          }
+        );
+      }
+      throw mapHttpError(response, payload, this.id, targetModel);
+    }
+
+    const parts = payload?.candidates?.[0]?.content?.parts || [];
+    const imgPart = parts.find((p) => p?.inlineData?.data || p?.inline_data?.data);
+    const base64Data = imgPart?.inlineData?.data || imgPart?.inline_data?.data || null;
+    const mimeType = imgPart?.inlineData?.mimeType || imgPart?.inline_data?.mime_type || 'image/png';
+
+    if (!base64Data) {
+      const reason = payload?.candidates?.[0]?.finishReason || 'NO_IMAGE_RETURNED';
+      throw new ProviderError(`Gemini did not return an image (${reason}).`, {
+        code: 'MALFORMED_RESPONSE',
+        status: 502,
+        providerId: this.id,
+        model: targetModel,
+      });
+    }
+
+    const meta = payload?.usageMetadata;
+    const usage =
+      meta && typeof meta.promptTokenCount === 'number'
+        ? {
+            promptTokens: meta.promptTokenCount,
+            completionTokens: meta.candidatesTokenCount ?? 0,
+            totalTokens: meta.totalTokenCount ?? meta.promptTokenCount + (meta.candidatesTokenCount ?? 0),
+          }
+        : null;
+
+    return {
+      providerId: this.id,
+      providerName: this.name,
+      model: targetModel,
+      aspectRatio,
+      mimeType,
+      base64Data,
+      dataUrl: `data:${mimeType};base64,${base64Data}`,
+      latencyMs: Date.now() - start,
+      usage,
+    };
+  }
 }

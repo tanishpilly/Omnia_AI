@@ -60,6 +60,7 @@ export interface ProviderInfo {
     text: boolean;
     vision: boolean;
     video: boolean;
+    imageGen?: boolean;
     videoGen?: boolean;
     audioIn: boolean;
     audioOut: boolean;
@@ -94,8 +95,10 @@ export interface HealthResponse {
     modelArena: boolean;
     summarise: boolean;
     visionImage: boolean;
+    imageGeneration?: boolean;
     visionVideoFrames: boolean;
     videoGeneration?: boolean;
+    sttGroq?: boolean;
     elevenlabsAudio?: boolean;
     browserAudio: boolean;
   };
@@ -232,6 +235,18 @@ export interface HistoryItem {
     targetWordLimit?: number;
   };
   payload: unknown;
+}
+
+export interface ImageGenResponse {
+  providerId: string;
+  providerName: string;
+  model: string;
+  aspectRatio: string;
+  mimeType: string;
+  base64Data: string;
+  dataUrl: string;
+  latencyMs: number;
+  usage: TokenUsage | null;
 }
 
 export interface VideoGenSubmitResponse {

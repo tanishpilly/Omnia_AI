@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Mic, MicOff, Play, RotateCcw, Square, Volume2, Radio, Sparkles } from 'lucide-react';
+import {
+  Download,
+  Mic,
+  MicOff,
+  Play,
+  Radio,
+  RotateCcw,
+  Sparkles,
+  Square,
+  UploadCloud,
+  Volume2,
+} from 'lucide-react';
 import type { ElevenLabsVoice, HistoryItem, ProviderInfo } from '../types/omnia';
 import { omniaApi } from '../lib/api';
 import { formatLatency } from '../lib/format';
@@ -28,12 +39,32 @@ interface SpeechRecognitionInstance {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort: () => void;
 }
 
 declare global {
   interface Window {
     SpeechRecognition?: new () => SpeechRecognitionInstance;
     webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+  }
+}
+
+function mapSpeechRecognitionError(code: string): string {
+  switch (code) {
+    case 'network':
+      return 'Browser Web Speech API could not reach its cloud speech service ("network" error). Use the Record Audio → Transcribe (Groq Whisper) panel below — it runs reliably through the OMNIA AI backend.';
+    case 'not-allowed':
+      return 'Microphone permission was denied. Allow microphone access in your browser site settings and retry.';
+    case 'service-not-allowed':
+      return 'Speech recognition service is blocked by this browser or policy. Use Record Audio → Transcribe (Groq Whisper) below instead.';
+    case 'audio-capture':
+      return 'No working microphone was detected. Check your input device and retry.';
+    case 'no-speech':
+      return 'No speech was detected. Speak clearly closer to the microphone and try again.';
+    case 'aborted':
+      return 'Dictation session was stopped.';
+    default:
+      return `Speech recognition error (${code}). You can use Record Audio → Transcribe (Groq Whisper) below as a reliable alternative.`;
   }
 }
 
@@ -44,6 +75,7 @@ export function AudioStudio({
   providers?: ProviderInfo[];
   onSaveHistory: (item: Omit<HistoryItem, 'id' | 'timestamp'>) => void;
 }) {
+  const groq = providers.find((p) => p.id === 'groq');
   const elevenlabs = providers.find((p) => p.id === 'elevenlabs');
   const recognitionCtor =
     typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : undefined;
@@ -56,11 +88,17 @@ export function AudioStudio({
   const [transcript, setTranscript] = useState('');
   const [interim, setInterim] = useState('');
   const [sttError, setSttError] = useState<string | null>(null);
+  const [sttMeta, setSttMeta] = useState<{ provider: string; model: string; latencyMs: number } | null>(null);
   const recRef = useRef<SpeechRecognitionInstance | null>(null);
+  const activeSessionRef = useRef(false);
 
-  // Raw Microphone Recording (MediaRecorder) + ElevenLabs STT
+  // Raw Microphone Recording (MediaRecorder) + Upload + Cloud STT (Groq Whisper / ElevenLabs Scribe)
+  const [sttProvider, setSttProvider] = useState<'groq' | 'elevenlabs'>(
+    groq?.configured || !elevenlabs?.configured ? 'groq' : 'elevenlabs'
+  );
   const [recording, setRecording] = useState(false);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [recordedName, setRecordedName] = useState('recording.webm');
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const [recError, setRecError] = useState<string | null>(null);
@@ -70,7 +108,7 @@ export function AudioStudio({
   // TTS (Browser SpeechSynthesis OR ElevenLabs)
   const [ttsEngine, setTtsEngine] = useState<'browser' | 'elevenlabs'>('browser');
   const [ttsText, setTtsText] = useState(
-    'Welcome to OMNIA AI. One Intelligence, Every Model, Every Modality. Audio Studio supports both browser-native speech and ElevenLabs neural voices.'
+    'Welcome to OMNIA AI. One Intelligence, Every Model, Every Modality. Audio Studio supports browser speech, Groq Whisper transcription, and ElevenLabs neural voices.'
   );
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoice, setSelectedVoice] = useState('');
@@ -99,7 +137,16 @@ export function AudioStudio({
     window.speechSynthesis.onvoiceschanged = loadVoices;
     return () => {
       window.speechSynthesis.cancel();
-      recRef.current?.stop();
+      if (recRef.current) {
+        try {
+          recRef.current.abort();
+        } catch {
+          // ignore cleanup errors
+        }
+        recRef.current = null;
+      }
+      activeSessionRef.current = false;
+      mediaRecRef.current?.stream?.getTracks().forEach((t) => t.stop());
       if (recordedUrl) URL.revokeObjectURL(recordedUrl);
       if (elAudioUrl) URL.revokeObjectURL(elAudioUrl);
     };
@@ -119,13 +166,36 @@ export function AudioStudio({
       });
   }, [elevenlabs?.configured]);
 
+  const stopListening = () => {
+    activeSessionRef.current = false;
+    const rec = recRef.current;
+    recRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    setListening(false);
+    setInterim('');
+  };
+
   const startListening = () => {
-    if (!recognitionCtor) return;
+    if (!recognitionCtor || activeSessionRef.current) return;
     setSttError(null);
+    stopListening();
+
     const rec = new recognitionCtor();
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = 'en-US';
+    activeSessionRef.current = true;
+    recRef.current = rec;
+
     rec.onresult = (event) => {
       let interimBuf = '';
       let finalBuf = '';
@@ -149,31 +219,29 @@ export function AudioStudio({
       }
       setInterim(interimBuf);
     };
+
     rec.onerror = (event) => {
-      setSttError(
-        event.error === 'not-allowed'
-          ? 'Microphone permission denied. Allow microphone access in your browser site settings.'
-          : `Speech recognition error: ${event.error}`
-      );
-      setListening(false);
+      const code = event?.error || 'unknown';
+      if (code !== 'aborted') {
+        setSttError(mapSpeechRecognitionError(code));
+      }
+      stopListening();
     };
+
     rec.onend = () => {
+      activeSessionRef.current = false;
+      recRef.current = null;
       setListening(false);
       setInterim('');
     };
-    recRef.current = rec;
+
     try {
       rec.start();
       setListening(true);
     } catch (err) {
+      stopListening();
       setSttError(err instanceof Error ? err.message : 'Unable to start microphone dictation.');
     }
-  };
-
-  const stopListening = () => {
-    recRef.current?.stop();
-    setListening(false);
-    setInterim('');
   };
 
   const startMicRecording = async () => {
@@ -191,9 +259,12 @@ export function AudioStudio({
       };
       mr.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        const mime = mr.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: mime });
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
         if (recordedUrl) URL.revokeObjectURL(recordedUrl);
         setRecordedBlob(blob);
+        setRecordedName(`recording.${ext}`);
         setRecordedUrl(URL.createObjectURL(blob));
       };
       mediaRecRef.current = mr;
@@ -203,7 +274,7 @@ export function AudioStudio({
       const msg = err instanceof Error ? err.message : 'Microphone permission denied.';
       setRecError(
         /denied|permission|notallowed/i.test(msg)
-          ? 'Microphone permission denied. Please grant access in your browser address bar settings.'
+          ? 'Microphone permission denied. Please grant microphone access in your browser address bar settings.'
           : msg
       );
     }
@@ -214,24 +285,41 @@ export function AudioStudio({
     setRecording(false);
   };
 
+  const handleAudioFileUpload = (file: File | null) => {
+    setRecError(null);
+    if (!file) return;
+    if (!file.type.startsWith('audio/') && file.type !== 'video/webm') {
+      setRecError(`Unsupported file type "${file.type || 'unknown'}". Upload MP3, WAV, M4A, OGG, FLAC, or WebM audio.`);
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setRecError('Audio file exceeds the 15 MB limit. On Vercel serverless, keep uploads under 4.5 MB.');
+      return;
+    }
+    if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+    setRecordedBlob(file);
+    setRecordedName(file.name);
+    setRecordedUrl(URL.createObjectURL(file));
+  };
+
   const handleTranscribeRecording = async () => {
     if (!recordedBlob || transcribing) return;
     setRecError(null);
     setTranscribing(true);
     try {
-      const ext = recordedBlob.type.includes('mp4') ? 'm4a' : recordedBlob.type.includes('ogg') ? 'ogg' : 'webm';
-      const res = await omniaApi.transcribeElevenLabs(recordedBlob, `recording.${ext}`);
+      const res = await omniaApi.transcribeAudio(recordedBlob, recordedName, sttProvider);
       setTranscript((prev) => `${prev}${prev ? ' ' : ''}${res.text}`);
+      setSttMeta({ provider: res.providerName, model: res.model, latencyMs: res.latencyMs });
       onSaveHistory({
         type: 'audio',
-        title: `ElevenLabs Scribe (${formatLatency(res.latencyMs)})`,
-        prompt: 'Uploaded Microphone Recording',
+        title: `${res.providerName} STT (${formatLatency(res.latencyMs)})`,
+        prompt: recordedName,
         responsePreview: res.text.slice(0, 140),
-        meta: { provider: 'ElevenLabs', model: res.model, latencyMs: res.latencyMs },
+        meta: { provider: res.providerName, model: res.model, latencyMs: res.latencyMs },
         payload: res,
       });
     } catch (err) {
-      setRecError(err instanceof Error ? err.message : 'ElevenLabs STT transcription failed.');
+      setRecError(err instanceof Error ? err.message : 'Speech-to-text transcription failed.');
     } finally {
       setTranscribing(false);
     }
@@ -300,66 +388,145 @@ export function AudioStudio({
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Speech-to-Text + Raw Mic Recording */}
+        {/* Speech-to-Text: Reliable Record + Groq Whisper / ElevenLabs Scribe + Browser Live Dictation */}
         <GlassCard className="space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
                 <Mic className="h-5 w-5 text-cyan-400" />
-                Speech Recognition & Recording
+                Speech-to-Text (STT)
               </h2>
               <p className="mt-1 text-xs text-slate-400">
-                Use live browser dictation (no key) or record raw audio for playback and ElevenLabs Scribe STT.
+                Record audio for reliable cloud transcription via <strong className="text-slate-200">Groq Whisper</strong> or <strong className="text-slate-200">ElevenLabs Scribe</strong>, or try live browser dictation.
               </p>
             </div>
-            <Badge tone={sttSupported ? 'emerald' : 'amber'}>
-              {sttSupported ? 'STT Supported' : 'Not Supported'}
+            <Badge tone={groq?.configured || elevenlabs?.configured ? 'emerald' : 'amber'}>
+              {groq?.configured ? 'Whisper Ready' : elevenlabs?.configured ? 'Scribe Ready' : 'Key Needed'}
             </Badge>
           </div>
 
-          {!sttSupported && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-              Your current browser does not expose the Web Speech Recognition API. Chrome and Edge provide full support.
+          {/* Primary Reliable Workflow: Record / Upload -> Play -> Transcribe */}
+          <div className="space-y-3 rounded-xl border border-cyan-500/25 bg-obsidian-900/75 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Radio className="h-4 w-4 text-cyan-300" />
+                1. Record or Upload → 2. Play → 3. Transcribe
+              </span>
+              <select
+                value={sttProvider}
+                onChange={(e) => setSttProvider(e.target.value as 'groq' | 'elevenlabs')}
+                className="rounded-lg border border-white/10 bg-obsidian-950 px-2 py-1 text-[11px] text-slate-200"
+              >
+                <option value="groq">Groq Whisper ({groq?.configured ? 'Ready' : 'Key unset'})</option>
+                <option value="elevenlabs">ElevenLabs Scribe ({elevenlabs?.configured ? 'Ready' : 'Key unset'})</option>
+              </select>
             </div>
-          )}
 
-          {sttError && <ErrorBanner title="Dictation error" message={sttError} />}
+            {recError && <ErrorBanner title="Recording / Transcription error" message={recError} />}
 
-          <div className="flex flex-wrap gap-2">
-            {listening ? (
-              <Button variant="danger" onClick={stopListening} icon={<MicOff className="h-4 w-4" />}>
-                Stop Dictation
-              </Button>
-            ) : (
-              <Button onClick={startListening} disabled={!sttSupported} icon={<Mic className="h-4 w-4" />}>
-                Live Dictation
-              </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {recording ? (
+                <Button variant="danger" size="sm" onClick={stopMicRecording} icon={<Square className="h-3.5 w-3.5" />}>
+                  Stop Recording
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => void startMicRecording()} icon={<Mic className="h-3.5 w-3.5" />}>
+                  Record Mic
+                </Button>
+              )}
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-omnia-cyan/40">
+                <UploadCloud className="h-3.5 w-3.5" />
+                Upload Audio
+                <input
+                  type="file"
+                  accept="audio/*,video/webm"
+                  className="hidden"
+                  onChange={(e) => handleAudioFileUpload(e.target.files?.[0] || null)}
+                />
+              </label>
+
+              {recordedBlob && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={transcribing}
+                  onClick={() => void handleTranscribeRecording()}
+                  icon={<Sparkles className="h-3.5 w-3.5" />}
+                >
+                  Transcribe ({sttProvider === 'groq' ? 'Whisper' : 'Scribe'})
+                </Button>
+              )}
+            </div>
+
+            {recordedUrl && (
+              <div className="space-y-1.5">
+                <audio src={recordedUrl} controls className="w-full" />
+                <p className="text-[11px] text-slate-400">
+                  Ready: <code className="text-slate-200">{recordedName}</code> ({Math.max(1, Math.round((recordedBlob?.size || 0) / 1024))} KB)
+                </p>
+              </div>
             )}
-            <Button
-              variant="secondary"
-              disabled={!transcript}
-              onClick={() => setTtsText(transcript)}
-              icon={<Volume2 className="h-4 w-4" />}
-            >
-              Send to TTS
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={!transcript}
-              onClick={() => setTranscript('')}
-              icon={<RotateCcw className="h-4 w-4" />}
-            >
-              Clear
-            </Button>
           </div>
 
-          <div className="min-h-[140px] rounded-xl border border-white/[0.08] bg-obsidian-950/70 p-4">
-            <div className="mb-2 flex items-center justify-between">
+          {/* Optional Browser Live Dictation */}
+          <div className="space-y-2.5 rounded-xl border border-white/[0.07] bg-obsidian-900/40 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-300">Browser Live Dictation (Web Speech API)</span>
+              <Badge tone={sttSupported ? 'slate' : 'amber'}>
+                {sttSupported ? 'API Available' : 'Not Supported'}
+              </Badge>
+            </div>
+            {sttError && <ErrorBanner title="Live dictation unavailable" message={sttError} />}
+            <div className="flex flex-wrap gap-2">
+              {listening ? (
+                <Button variant="danger" size="sm" onClick={stopListening} icon={<MicOff className="h-3.5 w-3.5" />}>
+                  Stop Dictation
+                </Button>
+              ) : (
+                <Button variant="secondary" size="sm" onClick={startListening} disabled={!sttSupported} icon={<Mic className="h-3.5 w-3.5" />}>
+                  Start Live Dictation
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!transcript}
+                onClick={() => setTtsText(transcript)}
+                icon={<Volume2 className="h-3.5 w-3.5" />}
+              >
+                Send to TTS
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!transcript}
+                onClick={() => {
+                  setTranscript('');
+                  setSttMeta(null);
+                }}
+                icon={<RotateCcw className="h-3.5 w-3.5" />}
+              >
+                Clear
+              </Button>
+            </div>
+          </div>
+
+          {/* Transcript Output */}
+          <div className="min-h-[120px] rounded-xl border border-white/[0.08] bg-obsidian-950/70 p-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 {listening && <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />}
-                Live Captions & Transcript
+                Transcript & Live Captions
               </span>
-              {transcript && <CopyButton text={transcript} />}
+              <div className="flex items-center gap-2">
+                {sttMeta && (
+                  <Badge tone="cyan">
+                    {sttMeta.provider} • {sttMeta.model} • {formatLatency(sttMeta.latencyMs)}
+                  </Badge>
+                )}
+                {transcript && <CopyButton text={transcript} />}
+              </div>
             </div>
             {transcript || interim ? (
               <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-100">
@@ -368,46 +535,8 @@ export function AudioStudio({
               </p>
             ) : (
               <p className="text-xs text-slate-500">
-                {listening ? 'Listening... speak into your microphone.' : 'Click "Live Dictation" or record raw audio below.'}
+                {listening ? 'Listening... speak into your microphone.' : 'Record or upload audio above, then click Transcribe.'}
               </p>
-            )}
-          </div>
-
-          {/* Raw Microphone Recording + Playback + ElevenLabs STT */}
-          <div className="space-y-3 rounded-xl border border-white/[0.08] bg-obsidian-900/60 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2 text-xs font-semibold text-white">
-                <Radio className="h-4 w-4 text-violet-300" />
-                Raw Audio Recorder (MediaRecorder)
-              </span>
-              <Badge tone={elevenlabs?.configured ? 'emerald' : 'slate'}>
-                {elevenlabs?.configured ? 'ElevenLabs STT Ready' : 'Scribe key unset'}
-              </Badge>
-            </div>
-            {recError && <ErrorBanner title="Recording / STT error" message={recError} />}
-            <div className="flex flex-wrap gap-2">
-              {recording ? (
-                <Button variant="danger" size="sm" onClick={stopMicRecording} icon={<Square className="h-3.5 w-3.5" />}>
-                  Stop Recording
-                </Button>
-              ) : (
-                <Button variant="secondary" size="sm" onClick={() => void startMicRecording()} icon={<Mic className="h-3.5 w-3.5" />}>
-                  Record Mic
-                </Button>
-              )}
-              {recordedBlob && (
-                <Button
-                  size="sm"
-                  loading={transcribing}
-                  onClick={() => void handleTranscribeRecording()}
-                  icon={<Sparkles className="h-3.5 w-3.5" />}
-                >
-                  Transcribe (ElevenLabs)
-                </Button>
-              )}
-            </div>
-            {recordedUrl && (
-              <audio src={recordedUrl} controls className="w-full" />
             )}
           </div>
         </GlassCard>
@@ -556,7 +685,7 @@ export function AudioStudio({
               {elError && (
                 <ErrorBanner
                   message={elError}
-                  hint="Add ELEVENLABS_API_KEY in root .env and restart the backend, or switch back to Browser Speech."
+                  hint="Add ELEVENLABS_API_KEY in Vercel / server .env, or switch back to Browser Speech."
                 />
               )}
 

@@ -73,8 +73,10 @@ export function createApp({ registry = defaultRegistry, telemetry = defaultTelem
         modelArena: registry.getConfiguredTextAdapters().length > 0,
         summarise: registry.getConfiguredTextAdapters().length > 0,
         visionImage: Boolean(registry.getConfiguredVisionAdapter()),
+        imageGeneration: Boolean(registry.getConfiguredVisionAdapter()),
         visionVideoFrames: Boolean(registry.getConfiguredVideoAdapter()),
         videoGeneration: Boolean(registry.getConfiguredVideoGenAdapter()),
+        sttGroq: Boolean(registry.get('groq')?.isConfigured()),
         elevenlabsAudio: Boolean(registry.getConfiguredAudioAdapter()),
         browserAudio: true,
       },
@@ -414,6 +416,49 @@ export function createApp({ registry = defaultRegistry, telemetry = defaultTelem
     }
   });
 
+  // Multimodal: Image Generation (Gemini native image generation)
+  app.post('/api/vision/generate', async (req, res, next) => {
+    try {
+      const adapter = registry.get('gemini');
+      if (!adapter || !adapter.isConfigured()) {
+        return res.status(503).json({
+          error: {
+            code: 'GEMINI_NOT_CONFIGURED',
+            providerId: 'gemini',
+            message: 'Image generation requires Google Gemini. Set GEMINI_API_KEY in server .env / Vercel env vars.',
+          },
+        });
+      }
+
+      const prompt = requireNonEmptyString(req.body?.prompt, 'prompt', 2000);
+      const allowedModels = new Set([
+        'gemini-3.1-flash-lite-image',
+        'gemini-3.1-flash-image',
+        'gemini-2.5-flash-image',
+        'gemini-nano-banana-3',
+      ]);
+      const model = req.body?.model ? String(req.body.model).trim() : 'gemini-3.1-flash-lite-image';
+      if (!allowedModels.has(model)) {
+        return res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: `Unsupported image generation model "${model}".` },
+        });
+      }
+
+      const allowedRatios = new Set(['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3']);
+      const aspectRatio = req.body?.aspectRatio ? String(req.body.aspectRatio).trim() : '1:1';
+      if (!allowedRatios.has(aspectRatio)) {
+        return res.status(400).json({
+          error: { code: 'VALIDATION_ERROR', message: `Unsupported aspect ratio "${aspectRatio}".` },
+        });
+      }
+
+      const result = await adapter.generateImage({ model, prompt, aspectRatio });
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   // Multimodal: Video Frame Analysis (Gemini Vision)
   app.post('/api/vision/video', async (req, res, next) => {
     try {
@@ -593,17 +638,48 @@ export function createApp({ registry = defaultRegistry, telemetry = defaultTelem
 
   app.post('/api/audio/stt', audioUpload.single('audio'), async (req, res, next) => {
     try {
-      const adapter = registry.getConfiguredAudioAdapter();
-      if (!adapter) {
-        return res.status(503).json({
-          error: {
-            code: 'ELEVENLABS_NOT_CONFIGURED',
-            providerId: 'elevenlabs',
-            message:
-              'ElevenLabs Scribe STT requires ELEVENLABS_API_KEY in server .env. Browser Web Speech API remains available with no key.',
-          },
-        });
+      const requestedProvider = req.body?.provider ? String(req.body.provider).trim().toLowerCase() : 'auto';
+      const groqAdapter = registry.get('groq');
+      const elevenAdapter = registry.getConfiguredAudioAdapter();
+
+      let adapter = null;
+      if (requestedProvider === 'elevenlabs') {
+        adapter = elevenAdapter;
+        if (!adapter) {
+          return res.status(503).json({
+            error: {
+              code: 'ELEVENLABS_NOT_CONFIGURED',
+              providerId: 'elevenlabs',
+              message:
+                'ElevenLabs Scribe STT requires ELEVENLABS_API_KEY in server env vars. Switch to Groq Whisper STT (already configured) or add your ElevenLabs key.',
+            },
+          });
+        }
+      } else if (requestedProvider === 'groq') {
+        adapter = groqAdapter?.isConfigured() ? groqAdapter : null;
+        if (!adapter) {
+          return res.status(503).json({
+            error: {
+              code: 'GROQ_NOT_CONFIGURED',
+              providerId: 'groq',
+              message: 'Groq Whisper STT requires GROQ_API_KEY in server env vars.',
+            },
+          });
+        }
+      } else {
+        // auto: prefer ElevenLabs if configured, otherwise Groq Whisper
+        adapter = elevenAdapter || (groqAdapter?.isConfigured() ? groqAdapter : null);
+        if (!adapter) {
+          return res.status(503).json({
+            error: {
+              code: 'STT_NOT_CONFIGURED',
+              message:
+                'No cloud speech-to-text provider is configured. Set GROQ_API_KEY (Whisper) or ELEVENLABS_API_KEY (Scribe) in server env vars.',
+            },
+          });
+        }
       }
+
       if (!req.file) {
         return res.status(400).json({
           error: { code: 'MISSING_FILE', message: 'An audio file is required.' },

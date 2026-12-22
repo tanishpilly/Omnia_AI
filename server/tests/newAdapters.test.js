@@ -30,7 +30,7 @@ describe('Phase 2 completed adapters (Hugging Face, ElevenLabs, Runway)', () => 
   it('unconfigured Runway and ElevenLabs routes return clear 503 responses and validate inputs', async () => {
     const realRegistry = createAdapterRegistry();
     const mockRegistry = {
-      get: (id) => realRegistry.get(id),
+      get: (id) => (id === 'gemini' ? null : realRegistry.get(id)),
       list: () => realRegistry.list(),
       getConfiguredTextAdapters: () => [],
       getConfiguredVisionAdapter: () => null,
@@ -67,6 +67,13 @@ describe('Phase 2 completed adapters (Hugging Face, ElevenLabs, Runway)', () => 
 
       const voicesRes = await fetch(`${baseUrl}/api/audio/voices`);
       assert.equal(voicesRes.status, 503);
+
+      const uncfgImg = await fetch(`${baseUrl}/api/vision/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'A glowing cyan orb' }),
+      });
+      assert.equal(uncfgImg.status, 503);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -131,7 +138,14 @@ describe('Phase 2 completed adapters (Hugging Face, ElevenLabs, Runway)', () => 
 
     const realRegistry = createAdapterRegistry();
     const mockRegistry = {
-      get: (id) => (id === 'runway' ? mockRunway : id === 'elevenlabs' ? mockEleven : realRegistry.get(id)),
+      get: (id) =>
+        id === 'runway'
+          ? mockRunway
+          : id === 'elevenlabs'
+            ? mockEleven
+            : id === 'gemini'
+              ? { isConfigured: () => true, generateImage: async () => ({ ok: true }) }
+              : realRegistry.get(id),
       list: () => realRegistry.list(),
       getConfiguredTextAdapters: () => [],
       getConfiguredVisionAdapter: () => null,
@@ -204,6 +218,21 @@ describe('Phase 2 completed adapters (Hugging Face, ElevenLabs, Runway)', () => 
       const okStt = await fetch(`${baseUrl}/api/audio/stt`, { method: 'POST', body: okSttForm });
       assert.equal(okStt.status, 200);
       assert.equal((await okStt.json()).text, 'Transcribed hello world');
+
+      // Image generation validates missing Gemini key & bad model/ratio
+      const badModelImg = await fetch(`${baseUrl}/api/vision/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'A glowing cyan orb', model: 'not-a-model' }),
+      });
+      assert.equal(badModelImg.status, 400);
+
+      const badRatioImg = await fetch(`${baseUrl}/api/vision/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'A glowing cyan orb', aspectRatio: '99:1' }),
+      });
+      assert.equal(badRatioImg.status, 400);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

@@ -24,7 +24,7 @@ interface VideoStudioProps {
   onSaveHistory: (item: Omit<HistoryItem, 'id' | 'timestamp'>) => void;
 }
 
-type StudioTab = 'analyze' | 'generate';
+type StudioTab = 'analyze' | 'text_to_video' | 'image_to_video';
 
 const TEXT_TO_VIDEO_MODELS = [
   { id: 'gen4.5', label: 'Gen-4.5 (Flagship)' },
@@ -271,7 +271,7 @@ export function VideoStudio({ providers, onSaveHistory }: VideoStudioProps) {
 
   return (
     <div className="space-y-5">
-      {/* Mode Switcher */}
+      {/* Explicit 3-Workflow Switcher */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -283,19 +283,37 @@ export function VideoStudio({ providers, onSaveHistory }: VideoStudioProps) {
           }`}
         >
           <Film className="h-4 w-4" />
-          Analyze Video (Gemini)
+          Video Analysis (Gemini)
         </button>
         <button
           type="button"
-          onClick={() => setTab('generate')}
+          onClick={() => {
+            setTab('text_to_video');
+            setGenMode('text_to_video');
+          }}
           className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium transition ${
-            tab === 'generate'
+            tab === 'text_to_video'
               ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
               : 'border-white/10 bg-obsidian-900/60 text-slate-400 hover:text-white'
           }`}
         >
           <Video className="h-4 w-4" />
-          Generate Video (Runway)
+          Text-to-Video (Runway)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setTab('image_to_video');
+            setGenMode('image_to_video');
+          }}
+          className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium transition ${
+            tab === 'image_to_video'
+              ? 'border-fuchsia-400/50 bg-fuchsia-500/15 text-fuchsia-200'
+              : 'border-white/10 bg-obsidian-900/60 text-slate-400 hover:text-white'
+          }`}
+        >
+          <ImageIcon className="h-4 w-4" />
+          Image-to-Video (Runway)
         </button>
       </div>
 
@@ -440,36 +458,11 @@ export function VideoStudio({ providers, onSaveHistory }: VideoStudioProps) {
               <div className="flex items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
                   <Video className="h-5 w-5 text-violet-400" />
-                  Runway Generation Controls
+                  {genMode === 'image_to_video' ? 'Runway Image-to-Video' : 'Runway Text-to-Video'}
                 </h2>
                 <Badge tone={runway?.configured ? 'emerald' : 'amber'}>
                   {runway?.configured ? 'Runway Ready' : 'RUNWAY_API_KEY needed'}
                 </Badge>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setGenMode('text_to_video')}
-                  className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    genMode === 'text_to_video'
-                      ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
-                      : 'border-white/10 bg-obsidian-900/60 text-slate-400'
-                  }`}
-                >
-                  Text to Video
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGenMode('image_to_video')}
-                  className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    genMode === 'image_to_video'
-                      ? 'border-violet-400/50 bg-violet-500/15 text-violet-200'
-                      : 'border-white/10 bg-obsidian-900/60 text-slate-400'
-                  }`}
-                >
-                  Image to Video
-                </button>
               </div>
 
               {genMode === 'image_to_video' && (

@@ -63,6 +63,14 @@ export class BaseProviderAdapter {
     });
   }
 
+  async generateImage() {
+    throw new ProviderError(`${this.name} does not support image generation.`, {
+      code: 'UNSUPPORTED_MODALITY',
+      status: 501,
+      providerId: this.id,
+    });
+  }
+
   async analyzeVideoFrames() {
     throw new ProviderError(`${this.name} does not support video frame analysis.`, {
       code: 'UNSUPPORTED_MODALITY',

@@ -5,6 +5,7 @@ import type {
   CompareResponse,
   ElevenLabsVoice,
   HealthResponse,
+  ImageGenResponse,
   ModelStats,
   ProvidersResponse,
   RoutingPreference,
@@ -177,6 +178,18 @@ export const omniaApi = {
     }).then((r) => handleJson<VisionResponse>(r));
   },
 
+  generateImage(payload: {
+    prompt: string;
+    model?: string;
+    aspectRatio?: string;
+  }): Promise<ImageGenResponse> {
+    return fetch('/api/vision/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then((r) => handleJson<ImageGenResponse>(r));
+  },
+
   analyzeVideoFrames(payload: {
     prompt: string;
     model?: string;
@@ -241,9 +254,15 @@ export const omniaApi = {
     };
   },
 
-  transcribeElevenLabs(file: Blob, filename = 'recording.webm', modelId?: string): Promise<AudioTranscribeResponse> {
+  transcribeAudio(
+    file: Blob,
+    filename = 'recording.webm',
+    provider: 'auto' | 'groq' | 'elevenlabs' = 'auto',
+    modelId?: string
+  ): Promise<AudioTranscribeResponse> {
     const form = new FormData();
     form.append('audio', file, filename);
+    form.append('provider', provider);
     if (modelId) form.append('modelId', modelId);
     return fetch('/api/audio/stt', {
       method: 'POST',
