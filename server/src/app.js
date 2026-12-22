@@ -628,14 +628,17 @@ export function createApp({ registry = defaultRegistry, telemetry = defaultTelem
     }
   });
 
-  // Serve built React frontend in production if client/dist exists
-  const appDir = path.dirname(fileURLToPath(import.meta.url));
-  const clientDistDir = path.resolve(appDir, '../../client/dist');
-  if (fs.existsSync(clientDistDir)) {
-    app.use(express.static(clientDistDir));
-    app.get(/^\/(?!api(\/|$)).*/, (req, res) => {
-      res.sendFile(path.join(clientDistDir, 'index.html'));
-    });
+  // Serve built React frontend when running as a standalone Node server (Render/local prod).
+  // On Vercel, static assets & SPA fallback are served directly by Vercel CDN via vercel.json.
+  if (process.env.VERCEL !== '1') {
+    const appDir = path.dirname(fileURLToPath(import.meta.url));
+    const clientDistDir = path.resolve(appDir, '../../client/dist');
+    if (fs.existsSync(clientDistDir)) {
+      app.use(express.static(clientDistDir));
+      app.get(/^\/(?!api(\/|$)).*/, (req, res) => {
+        res.sendFile(path.join(clientDistDir, 'index.html'));
+      });
+    }
   }
 
   app.use(notFoundHandler);
