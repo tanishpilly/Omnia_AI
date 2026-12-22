@@ -78,9 +78,7 @@ export function createAdapterRegistry(definitions = PROVIDERS) {
     getConfiguredAudioAdapter() {
       return (
         Array.from(adapters.values()).find(
-          (adapter) =>
-            adapter.isConfigured() &&
-            (adapter.definition.modalities.audioOut || adapter.definition.modalities.audioIn)
+          (adapter) => adapter.isConfigured() && adapter.definition.modalities.audioOut
         ) || null
       );
     },
